@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NSR / Special Category Processor</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #2a2f3a;
+    --text: #e6e8eb;
+    --muted: #9aa3b2;
+    --accent: #4f8cff;
+    --accent-hover: #6fa1ff;
+    --ok: #35c17a;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .card {
+    width: 100%;
+    max-width: 560px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 32px;
+  }
+  h1 {
+    font-size: 20px;
+    margin: 0 0 6px;
+  }
+  p.sub {
+    color: var(--muted);
+    font-size: 14px;
+    margin: 0 0 24px;
+    line-height: 1.5;
+  }
+  .drop {
+    border: 2px dashed var(--border);
+    border-radius: 10px;
+    padding: 28px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.dragover {
+    border-color: var(--accent);
+    background: rgba(79, 140, 255, 0.06);
+  }
+  .drop input { display: none; }
+  .drop .label {
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .drop .filename {
+    margin-top: 10px;
+    font-size: 14px;
+    color: var(--text);
+    word-break: break-all;
+  }
+  button#processBtn {
+    width: 100%;
+    margin-top: 18px;
+    padding: 12px 16px;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: white;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .15s;
+  }
+  button#processBtn:hover:not(:disabled) { background: var(--accent-hover); }
+  button#processBtn:disabled {
+    background: #2a2f3a;
+    color: var(--muted);
+    cursor: not-allowed;
+  }
+  .status {
+    margin-top: 16px;
+    font-size: 13px;
+    color: var(--muted);
+    min-height: 18px;
+    line-height: 1.5;
+  }
+  .status.err { color: var(--err); }
+  .status.ok { color: var(--ok); }
+  .footnote {
+    margin-top: 24px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+    line-height: 1.5;
+  }
+  .spinner {
+    display: inline-block;
+    width: 12px; height: 12px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+    vertical-align: -2px;
+    margin-right: 6px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>NSR / Special Category Processor</h1>
+    <p class="sub">
+      Upload a dispatch or order-booking Excel export. It's processed entirely in
+      your browser and never uploaded anywhere &mdash; you'll get a finished
+      workbook back with DPMT, NSR, Value, Special Category, and 3 summary
+      sheets.
+    </p>
+
+    <label class="drop" id="dropZone">
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.xlsm">
+      <div class="label" id="dropLabel">Click to choose a file, or drag it here</div>
+      <div class="filename" id="fileName"></div>
+    </label>
+
+    <button id="processBtn" disabled>Loading engine&hellip;</button>
+
+    <div class="status" id="status"></div>
+
+    <div class="footnote">
+      Runs fully client-side (Python via WebAssembly). No server, no upload &mdash;
+      your data stays on this device.
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script>
+  const dropZone = document.getElementById('dropZone');
+  const fileInput = document.getElementById('fileInput');
+  const fileNameEl = document.getElementById('fileName');
+  const dropLabel = document.getElementById('dropLabel');
+  const processBtn = document.getElementById('processBtn');
+  const statusEl = document.getElementById('status');
+
+  let pyodideReady = null;
+  let selectedFile = null;
+
+  function setStatus(msg, kind) {
+    statusEl.textContent = msg || '';
+    statusEl.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  async function initPyodide() {
+    setStatus('Loading Python engine (first time only, ~15–20MB)…');
+    const pyodide = await loadPyodide();
+    await pyodide.loadPackage(['pandas', 'numpy', 'micropip']);
+    const micropip = pyodide.pyimport('micropip');
+    await micropip.install('openpyxl');
+    const resp = await fetch('processor.py');
+    const src = await resp.text();
+    await pyodide.runPythonAsync(src);
+    return pyodide;
+  }
+
+  pyodideReady = initPyodide().then((pyodide) => {
+    processBtn.textContent = 'Process file';
+    updateButtonState();
+    setStatus('Ready.', 'ok');
+    return pyodide;
+  }).catch((err) => {
+    console.error(err);
+    setStatus('Failed to load the processing engine: ' + err, 'err');
+  });
+
+  function updateButtonState() {
+    processBtn.disabled = !selectedFile || processBtn.textContent.startsWith('Loading');
+  }
+
+  function handleFile(file) {
+    if (!file) return;
+    selectedFile = file;
+    fileNameEl.textContent = file.name;
+    dropLabel.textContent = 'File selected — click to change';
+    updateButtonState();
+  }
+
+  fileInput.addEventListener('change', (e) => handleFile(e.target.files[0]));
+
+  ['dragenter', 'dragover'].forEach((evt) => {
+    dropZone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dropZone.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach((evt) => {
+    dropZone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+    });
+  });
+  dropZone.addEventListener('drop', (e) => {
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  });
+
+  processBtn.addEventListener('click', async () => {
+    if (!selectedFile) return;
+    processBtn.disabled = true;
+    const originalLabel = processBtn.textContent;
+    processBtn.textContent = 'Processing…';
+    setStatus('');
+
+    try {
+      const pyodide = await pyodideReady;
+      const arrayBuffer = await selectedFile.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+
+      pyodide.globals.set('_input_bytes', bytes);
+      const resultProxy = await pyodide.runPythonAsync(
+        'process_file(bytes(_input_bytes.to_py()))'
+      );
+      const outBytes = resultProxy.toJs();
+      resultProxy.destroy();
+
+      const blob = new Blob([outBytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const baseName = selectedFile.name.replace(/\.(xlsx|xls|xlsm)$/i, '');
+      const outName = `${baseName}_output.xlsx`;
+
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = outName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+
+      setStatus(`Done — downloaded ${outName}`, 'ok');
+    } catch (err) {
+      console.error(err);
+      setStatus('Something went wrong: ' + err, 'err');
+    } finally {
+      processBtn.textContent = originalLabel === 'Processing…' ? 'Process file' : originalLabel;
+      updateButtonState();
+    }
+  });
+</script>
+</body>
+</html>
