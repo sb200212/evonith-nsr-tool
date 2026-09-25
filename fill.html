@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NSR Template Filler</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #2a2f3a;
+    --text: #e6e8eb;
+    --muted: #9aa3b2;
+    --accent: #4f8cff;
+    --accent-hover: #6fa1ff;
+    --ok: #35c17a;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .card {
+    width: 100%;
+    max-width: 560px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 32px;
+  }
+  h1 {
+    font-size: 20px;
+    margin: 0 0 6px;
+  }
+  p.sub {
+    color: var(--muted);
+    font-size: 14px;
+    margin: 0 0 8px;
+    line-height: 1.5;
+  }
+  .nav { display: flex; gap: 6px; margin: 0 0 20px; }
+  .nav a {
+    flex: 1;
+    text-align: center;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 13px;
+  }
+  .nav a.active { border-color: var(--accent); color: var(--text); background: rgba(79, 140, 255, 0.08); }
+  .field-title { font-size: 13px; color: var(--muted); margin: 16px 0 8px; }
+  .drop {
+    display: block;
+    border: 2px dashed var(--border);
+    border-radius: 10px;
+    padding: 22px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.dragover {
+    border-color: var(--accent);
+    background: rgba(79, 140, 255, 0.06);
+  }
+  .drop input { display: none; }
+  .drop .label {
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .drop .filename {
+    margin-top: 10px;
+    font-size: 14px;
+    color: var(--text);
+    word-break: break-all;
+  }
+  button#processBtn {
+    width: 100%;
+    margin-top: 18px;
+    padding: 12px 16px;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: white;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .15s;
+  }
+  button#processBtn:hover:not(:disabled) { background: var(--accent-hover); }
+  button#processBtn:disabled {
+    background: #2a2f3a;
+    color: var(--muted);
+    cursor: not-allowed;
+  }
+  .status {
+    margin-top: 16px;
+    font-size: 13px;
+    color: var(--muted);
+    min-height: 18px;
+    line-height: 1.5;
+  }
+  .status.err { color: var(--err); }
+  .status.ok { color: var(--ok); }
+  .footnote {
+    margin-top: 24px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <nav class="nav">
+      <a href="index.html">1. Process export</a>
+      <a href="fill.html" class="active">2. Fill NSR template</a>
+    </nav>
+
+    <h1>Fill NSR Template</h1>
+    <p class="sub">
+      Upload the <b>_output.xlsx</b> files from step 1 (Despatch and/or Order
+      Booking) and the NSR Template. You'll get the template back with Todate,
+      Yesterday, NSR and zone-wise GP/GC numbers filled in. Targets and formulas
+      are left as they are.
+    </p>
+
+    <div class="field-title">Output files (Despatch + OB)</div>
+    <label class="drop" id="outDrop">
+      <input type="file" id="outInput" accept=".xlsx" multiple>
+      <div class="label" id="outLabel">Click to choose, or drag both output files here</div>
+      <div class="filename" id="outNames"></div>
+    </label>
+
+    <div class="field-title">NSR Template</div>
+    <label class="drop" id="tplDrop">
+      <input type="file" id="tplInput" accept=".xlsx">
+      <div class="label" id="tplLabel">Click to choose, or drag the template here</div>
+      <div class="filename" id="tplName"></div>
+    </label>
+
+    <button id="processBtn" disabled>Loading engine&hellip;</button>
+
+    <div class="status" id="status"></div>
+
+    <div class="footnote">
+      Order Booking side is filled from the OB file only, Dispatch side from the
+      Despatch file only. "Yesterday" is the latest date in each file. Categories
+      with no rows get 0.01 so the template's NSR formulas don't divide by zero.
+      Runs fully in your browser &mdash; nothing is uploaded.
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script>
+  const processBtn = document.getElementById('processBtn');
+  const statusEl = document.getElementById('status');
+
+  let outFiles = [];
+  let tplFile = null;
+  let engineLoaded = false;
+
+  function setStatus(msg, kind) {
+    statusEl.textContent = msg || '';
+    statusEl.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  async function initPyodide() {
+    setStatus('Loading Python engine (first time only, ~15–20MB)…');
+    const pyodide = await loadPyodide();
+    await pyodide.loadPackage(['pandas', 'numpy', 'micropip']);
+    const micropip = pyodide.pyimport('micropip');
+    await micropip.install('openpyxl');
+    const resp = await fetch('filler.py');
+    const src = await resp.text();
+    await pyodide.runPythonAsync(src);
+    return pyodide;
+  }
+
+  const pyodideReady = initPyodide().then((pyodide) => {
+    engineLoaded = true;
+    processBtn.textContent = 'Fill template';
+    updateButtonState();
+    setStatus('Ready.', 'ok');
+    return pyodide;
+  }).catch((err) => {
+    console.error(err);
+    setStatus('Failed to load the processing engine: ' + err, 'err');
+  });
+
+  function updateButtonState() {
+    processBtn.disabled = !engineLoaded || !tplFile || outFiles.length === 0;
+  }
+
+  function setupDrop(zoneId, inputId, onFiles) {
+    const zone = document.getElementById(zoneId);
+    const input = document.getElementById(inputId);
+    input.addEventListener('change', (e) => onFiles([...e.target.files]));
+    ['dragenter', 'dragover'].forEach((evt) => {
+      zone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        zone.classList.add('dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      zone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        zone.classList.remove('dragover');
+      });
+    });
+    zone.addEventListener('drop', (e) => onFiles([...e.dataTransfer.files]));
+  }
+
+  setupDrop('outDrop', 'outInput', (files) => {
+    if (!files.length) return;
+    outFiles = files.slice(0, 2);
+    const box = document.getElementById('outNames');
+    box.innerHTML = '';
+    outFiles.forEach((f) => {
+      const line = document.createElement('div');
+      line.textContent = f.name;
+      box.appendChild(line);
+    });
+    document.getElementById('outLabel').textContent = 'Selected — click to change';
+    updateButtonState();
+  });
+
+  setupDrop('tplDrop', 'tplInput', (files) => {
+    if (!files.length) return;
+    tplFile = files[0];
+    document.getElementById('tplName').textContent = tplFile.name;
+    document.getElementById('tplLabel').textContent = 'Selected — click to change';
+    updateButtonState();
+  });
+
+  processBtn.addEventListener('click', async () => {
+    processBtn.disabled = true;
+    processBtn.textContent = 'Filling…';
+    setStatus('');
+
+    try {
+      const pyodide = await pyodideReady;
+      const tplBytes = new Uint8Array(await tplFile.arrayBuffer());
+      const outBytes = [];
+      for (const f of outFiles) {
+        outBytes.push(new Uint8Array(await f.arrayBuffer()));
+      }
+
+      pyodide.globals.set('_tpl', tplBytes);
+      pyodide.globals.set('_outs', outBytes);
+      const result = await pyodide.runPythonAsync(
+        'import json\n' +
+        '_b, _s = fill_template(bytes(_tpl.to_py()), [bytes(x.to_py()) for x in _outs])\n' +
+        '(_b, json.dumps(_s))'
+      );
+      const [resBytes, summaryJson] = result.toJs();
+      result.destroy();
+      const summary = JSON.parse(summaryJson);
+
+      const blob = new Blob([resBytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const baseName = tplFile.name.replace(/\.xlsx$/i, '');
+      const day = summary.dispatch || summary.booking || '';
+      const outName = `${baseName} ${day}.xlsx`;
+
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = outName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+
+      const parts = [`Done — downloaded ${outName}.`];
+      if (summary.booking) parts.push(`OB up to ${summary.booking}.`);
+      if (summary.dispatch) parts.push(`Dispatch up to ${summary.dispatch}.`);
+      if (summary.added_zones.length) parts.push(`New zones added: ${summary.added_zones.join(', ')}.`);
+      setStatus(parts.join(' '), 'ok');
+    } catch (err) {
+      console.error(err);
+      const lines = String(err).split('\n').filter(Boolean);
+      setStatus('Something went wrong: ' + lines[lines.length - 1], 'err');
+    } finally {
+      processBtn.textContent = 'Fill template';
+      updateButtonState();
+    }
+  });
+</script>
+</body>
+</html>

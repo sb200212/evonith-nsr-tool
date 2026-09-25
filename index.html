@@ -46,7 +46,20 @@
     margin: 0 0 24px;
     line-height: 1.5;
   }
+  .nav { display: flex; gap: 6px; margin: 0 0 20px; }
+  .nav a {
+    flex: 1;
+    text-align: center;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 13px;
+  }
+  .nav a.active { border-color: var(--accent); color: var(--text); background: rgba(79, 140, 255, 0.08); }
   .drop {
+    display: block;
     border: 2px dashed var(--border);
     border-radius: 10px;
     padding: 28px 16px;
@@ -120,6 +133,11 @@
 </head>
 <body>
   <div class="card">
+    <nav class="nav">
+      <a href="index.html" class="active">1. Process export</a>
+      <a href="fill.html">2. Fill NSR template</a>
+    </nav>
+
     <h1>NSR / Special Category Processor</h1>
     <p class="sub">
       Upload a dispatch or order-booking Excel export. It's processed entirely in
