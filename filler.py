@@ -14,9 +14,13 @@ Dispatch side of the template       <- Despatch output file only
 import calendar
 import io
 import re
+import zipfile
 
+import numpy as np
 import openpyxl
 import pandas as pd
+from openpyxl.utils import get_column_letter, range_boundaries
+from openpyxl.worksheet.formula import ArrayFormula
 
 # Value written for a category with no rows. The template's weighted-NSR
 # formulas divide by these quantities, so a real 0 would give #DIV/0!.
@@ -202,6 +206,93 @@ def _fill_zones(ws, zone_qty, zone_names):
     return sorted(new_zones)
 
 
+_REF = re.compile(r'\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?')
+
+
+def _compute_formulas(ws):
+    """Evaluate every formula in the sheet (the template only uses SUM,
+    SUMPRODUCT, ROUND and + - * /). Returns {coordinate: number}.
+
+    openpyxl saves formulas without results, and Excel's Protected View
+    (which every browser download opens in) doesn't recalculate -- so without
+    these cached results all total/deviation cells would show up blank.
+    """
+    formulas = {}
+    for row in ws.iter_rows():
+        for c in row:
+            v = c.value
+            if isinstance(v, ArrayFormula):
+                formulas[c.coordinate] = v.text
+            elif isinstance(v, str) and v.startswith('='):
+                formulas[c.coordinate] = v
+    cache = {}
+
+    def cell(coord):
+        if coord in cache:
+            return cache[coord]
+        cache[coord] = 0.0          # guards against a circular reference
+        if coord in formulas:
+            result = evaluate(formulas[coord])
+        else:
+            v = ws[coord].value
+            result = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+        cache[coord] = result
+        return result
+
+    def rng(a, b):
+        min_col, min_row, max_col, max_row = range_boundaries(f'{a}:{b}')
+        return np.array([[cell(f'{get_column_letter(col)}{r}')
+                          for col in range(min_col, max_col + 1)]
+                         for r in range(min_row, max_row + 1)], dtype=float)
+
+    def to_py(match):
+        c1, r1, c2, r2 = match.groups()
+        if c2:
+            return f'_rng("{c1}{r1}","{c2}{r2}")'
+        return f'_cell("{c1}{r1}")'
+
+    env = {
+        '_cell': cell, '_rng': rng,
+        'SUM': lambda *a: float(sum(np.nansum(x) for x in a)),
+        'SUMPRODUCT': lambda *a: float(np.nansum(np.prod(np.broadcast_arrays(*a), axis=0))),
+        'ROUND': lambda x, n=0: round(float(x), int(n)),
+    }
+
+    def evaluate(text):
+        expr = _REF.sub(to_py, text.lstrip('='))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            try:
+                val = eval(expr, {'__builtins__': {}}, env)
+            except ZeroDivisionError:
+                return float('nan')
+        val = float(np.asarray(val).sum()) if np.ndim(val) else float(val)
+        return val
+
+    return {coord: cell(coord) for coord in formulas}
+
+
+def _write_cached_values(xlsx_bytes, values):
+    """Put the computed results into the saved file's <v/> slots."""
+    zin = zipfile.ZipFile(io.BytesIO(xlsx_bytes))
+    out = io.BytesIO()
+    pattern = re.compile(r'<c r="([A-Z]+\d+)"([^>]*)>(<f[^>]*>.*?</f>|<f[^>]*/>)(?:<v\s*/>|<v></v>)?(</c>)', re.S)
+
+    def fill(m):
+        v = values.get(m.group(1))
+        if v is None or not np.isfinite(v):
+            return m.group(0)
+        attrs = re.sub(r'\s+t="[^"]*"', '', m.group(2))
+        return f'<c r="{m.group(1)}"{attrs}>{m.group(3)}<v>{v!r}</v></c>'
+
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename.startswith('xl/worksheets/sheet'):
+                data = pattern.sub(fill, data.decode('utf-8')).encode('utf-8')
+            zout.writestr(item, data)
+    return out.getvalue()
+
+
 def fill_template(template_bytes, output_files):
     """output_files: list of bytes (one or two *_output.xlsx files)."""
     wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
@@ -249,9 +340,11 @@ def fill_template(template_bytes, output_files):
     added = _fill_zones(ws, zone_qty, zone_names)
 
     wb.calculation.fullCalcOnLoad = True
+    values = _compute_formulas(ws)
     out = io.BytesIO()
     wb.save(out)
+    result = _write_cached_values(out.getvalue(), values)
 
     summary = {k: str(v.date()) for k, v in latest.items() if pd.notna(v)}
     summary['added_zones'] = added
-    return out.getvalue(), summary
+    return result, summary
